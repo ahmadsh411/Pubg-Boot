@@ -30,6 +30,8 @@ def init_database():
         total_spent_usd REAL DEFAULT 0,
         total_spent_syp REAL DEFAULT 0,
         orders_count INTEGER DEFAULT 0,
+        is_banned INTEGER DEFAULT 0,
+        ban_reason TEXT,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     )
@@ -137,6 +139,7 @@ def init_database():
     cursor.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('exchange_rate', ?)", (EXCHANGE_RATE,))
     conn.commit()
 
+# استدعاء تهيئة قاعدة البيانات
 init_database()
 
 # =========================
@@ -181,8 +184,8 @@ def get_or_create_user(telegram_id: int, first_name: str = "", last_name: str = 
         is_admin = 1 if telegram_id == ADMIN_ID else 0
         
         cursor.execute("""
-        INSERT INTO users (telegram_id, first_name, last_name, username, phone, is_admin)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO users (telegram_id, first_name, last_name, username, phone, is_admin, is_banned)
+        VALUES (?, ?, ?, ?, ?, ?, 0)
         """, (telegram_id, first_name, last_name, username, phone, is_admin))
         conn.commit()
         
@@ -202,7 +205,9 @@ def get_or_create_user(telegram_id: int, first_name: str = "", last_name: str = 
         'total_spent_usd': user[9],
         'total_spent_syp': user[10],
         'orders_count': user[11],
-        'created_at': user[12]
+        'is_banned': bool(user[12]) if len(user) > 12 else False,
+        'ban_reason': user[13] if len(user) > 13 else None,
+        'created_at': user[14] if len(user) > 14 else None
     }
 
 def get_user_by_telegram_id(telegram_id: int) -> Optional[Dict[str, Any]]:
@@ -223,7 +228,9 @@ def get_user_by_telegram_id(telegram_id: int) -> Optional[Dict[str, Any]]:
             'total_spent_usd': user[9],
             'total_spent_syp': user[10],
             'orders_count': user[11],
-            'created_at': user[12]
+            'is_banned': bool(user[12]) if len(user) > 12 else False,
+            'ban_reason': user[13] if len(user) > 13 else None,
+            'created_at': user[14] if len(user) > 14 else None
         }
     return None
 
@@ -259,7 +266,8 @@ def get_all_users(limit: int = 100, offset: int = 0) -> List[Dict[str, Any]]:
         'balance_syp': u[7],
         'is_admin': bool(u[8]),
         'total_spent_usd': u[9],
-        'orders_count': u[11]
+        'orders_count': u[11],
+        'is_banned': bool(u[12]) if len(u) > 12 else False
     } for u in users]
 
 def count_users() -> int:
@@ -279,7 +287,8 @@ def search_users(query: str) -> List[Dict[str, Any]]:
         'first_name': u[2],
         'username': u[4],
         'balance_usd': u[6],
-        'is_admin': bool(u[8])
+        'is_admin': bool(u[8]),
+        'is_banned': bool(u[12]) if len(u) > 12 else False
     } for u in users]
 
 # =========================
@@ -300,7 +309,6 @@ def get_skins(category: str = None, rarity: str = None, active_only: bool = True
         query += " AND rarity = ?"
         params.append(rarity)
     
-    # إظهار الشدات ذات المخزون غير المحدود أو المتوفر
     query += " AND (stock = -1 OR stock > 0)"
     query += " ORDER BY price_usd ASC"
     
@@ -646,6 +654,76 @@ def confirm_deposit(deposit_number: str, admin_id: int) -> bool:
     conn.commit()
     return True
 
+def get_deposit_by_number(deposit_number: str) -> Optional[Dict[str, Any]]:
+    """Get deposit by deposit number"""
+    cursor.execute("""
+    SELECT d.*, u.telegram_id, u.first_name, u.username
+    FROM deposits d
+    JOIN users u ON d.user_id = u.id
+    WHERE d.deposit_number = ?
+    """, (deposit_number,))
+    deposit = cursor.fetchone()
+    if deposit:
+        return {
+            'id': deposit[0],
+            'deposit_number': deposit[1],
+            'user_id': deposit[2],
+            'amount_usd': deposit[3],
+            'amount_syp': deposit[4],
+            'payment_method': deposit[5],
+            'payment_status': deposit[6],
+            'proof_image': deposit[7],
+            'admin_note': deposit[8],
+            'created_at': deposit[9],
+            'telegram_id': deposit[11],
+            'first_name': deposit[12],
+            'username': deposit[13]
+        }
+    return None
+
+def update_deposit_status(deposit_number: str, status: str, admin_note: str = None) -> bool:
+    """Update deposit status"""
+    cursor.execute("""
+    UPDATE deposits 
+    SET payment_status = ?, admin_note = ?, updated_at = CURRENT_TIMESTAMP
+    WHERE deposit_number = ?
+    """, (status, admin_note, deposit_number))
+    conn.commit()
+    return cursor.rowcount > 0
+
+def update_deposit_proof(deposit_number: str, proof_image: str) -> bool:
+    """Update deposit with proof image"""
+    cursor.execute("""
+    UPDATE deposits 
+    SET proof_image = ?, updated_at = CURRENT_TIMESTAMP
+    WHERE deposit_number = ?
+    """, (proof_image, deposit_number))
+    conn.commit()
+    return cursor.rowcount > 0
+
+def get_pending_deposits_with_proof() -> List[Dict[str, Any]]:
+    """Get all pending deposits that have proof image"""
+    cursor.execute("""
+    SELECT d.deposit_number, d.amount_usd, d.amount_syp, d.payment_method, d.proof_image, d.created_at, 
+           u.first_name, u.username, u.telegram_id
+    FROM deposits d
+    JOIN users u ON d.user_id = u.id
+    WHERE d.payment_status = 'pending' AND d.proof_image IS NOT NULL
+    ORDER BY d.created_at DESC
+    """)
+    deposits = cursor.fetchall()
+    return [{
+        'deposit_number': d[0],
+        'amount_usd': d[1],
+        'amount_syp': d[2],
+        'payment_method': d[3],
+        'proof_image': d[4],
+        'created_at': d[5],
+        'user_name': d[6],
+        'username': d[7],
+        'telegram_id': d[8]
+    } for d in deposits]
+
 # =========================
 # TRANSACTIONS FUNCTIONS
 # =========================
@@ -745,52 +823,7 @@ def get_payment_settings() -> List[Dict[str, Any]]:
     } for key, method in PAYMENT_METHODS.items()]
 
 def update_payment_setting(method_name: str, **kwargs) -> bool:
-    # This is a placeholder - implement if needed
     return True
-
-# =========================
-# DEPOSIT FUNCTIONS - ADD MISSING
-# =========================
-
-def get_deposit_by_number(deposit_number: str) -> Optional[Dict[str, Any]]:
-    """Get deposit by deposit number"""
-    cursor.execute("""
-    SELECT d.*, u.telegram_id, u.first_name, u.username
-    FROM deposits d
-    JOIN users u ON d.user_id = u.id
-    WHERE d.deposit_number = ?
-    """, (deposit_number,))
-    deposit = cursor.fetchone()
-    if deposit:
-        return {
-            'id': deposit[0],
-            'deposit_number': deposit[1],
-            'user_id': deposit[2],
-            'amount_usd': deposit[3],
-            'amount_syp': deposit[4],
-            'payment_method': deposit[5],
-            'payment_status': deposit[6],
-            'proof_image': deposit[7],
-            'admin_note': deposit[8],
-            'created_at': deposit[9],
-            'telegram_id': deposit[11],
-            'first_name': deposit[12],
-            'username': deposit[13]
-        }
-    return None
-
-def update_deposit_status(deposit_number: str, status: str, admin_note: str = None) -> bool:
-    """Update deposit status"""
-    cursor.execute("""
-    UPDATE deposits 
-    SET payment_status = ?, admin_note = ?, updated_at = CURRENT_TIMESTAMP
-    WHERE deposit_number = ?
-    """, (status, admin_note, deposit_number))
-    conn.commit()
-    return cursor.rowcount > 0
-
-print("✅ Database initialized successfully!")
-
 
 def update_all_skin_prices():
     """Update all skin prices in SYP based on current exchange rate"""
@@ -799,36 +832,44 @@ def update_all_skin_prices():
     conn.commit()
     return cursor.rowcount
 
+# =========================
+# BAN FUNCTIONS
+# =========================
 
-def update_deposit_proof(deposit_number: str, proof_image: str) -> bool:
-    """Update deposit with proof image"""
-    cursor.execute("""
-    UPDATE deposits 
-    SET proof_image = ?, updated_at = CURRENT_TIMESTAMP
-    WHERE deposit_number = ?
-    """, (proof_image, deposit_number))
+def ban_user(telegram_id: int, reason: str = "") -> bool:
+    """Ban a user by telegram ID"""
+    cursor.execute("UPDATE users SET is_banned = 1, ban_reason = ?, updated_at = CURRENT_TIMESTAMP WHERE telegram_id = ?", (reason, telegram_id))
     conn.commit()
     return cursor.rowcount > 0
 
-def get_pending_deposits_with_proof() -> List[Dict[str, Any]]:
-    """Get all pending deposits that have proof image"""
+def unban_user(telegram_id: int) -> bool:
+    """Unban a user by telegram ID"""
+    cursor.execute("UPDATE users SET is_banned = 0, ban_reason = NULL, updated_at = CURRENT_TIMESTAMP WHERE telegram_id = ?", (telegram_id,))
+    conn.commit()
+    return cursor.rowcount > 0
+
+def is_user_banned(telegram_id: int) -> bool:
+    """Check if a user is banned"""
+    cursor.execute("SELECT is_banned FROM users WHERE telegram_id = ?", (telegram_id,))
+    result = cursor.fetchone()
+    return result[0] == 1 if result else False
+
+def get_banned_users(limit: int = 50) -> List[Dict[str, Any]]:
+    """Get list of banned users"""
     cursor.execute("""
-    SELECT d.deposit_number, d.amount_usd, d.amount_syp, d.payment_method, d.proof_image, d.created_at, 
-           u.first_name, u.username, u.telegram_id
-    FROM deposits d
-    JOIN users u ON d.user_id = u.id
-    WHERE d.payment_status = 'pending' AND d.proof_image IS NOT NULL
-    ORDER BY d.created_at DESC
-    """)
-    deposits = cursor.fetchall()
+    SELECT telegram_id, first_name, username, ban_reason, updated_at 
+    FROM users 
+    WHERE is_banned = 1 
+    ORDER BY updated_at DESC 
+    LIMIT ?
+    """, (limit,))
+    users = cursor.fetchall()
     return [{
-        'deposit_number': d[0],
-        'amount_usd': d[1],
-        'amount_syp': d[2],
-        'payment_method': d[3],
-        'proof_image': d[4],
-        'created_at': d[5],
-        'user_name': d[6],
-        'username': d[7],
-        'telegram_id': d[8]
-    } for d in deposits]
+        'telegram_id': u[0],
+        'first_name': u[1],
+        'username': u[2],
+        'reason': u[3] or 'غير محدد',
+        'banned_at': u[4]
+    } for u in users]
+
+print("✅ Database initialized successfully!")

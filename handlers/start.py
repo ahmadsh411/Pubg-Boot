@@ -2,6 +2,7 @@ from aiogram import types
 from db.database import get_or_create_user
 from keyboards.inline import main_keyboard
 from config import CURRENCY_USD, CURRENCY_SYP
+from db.database import is_user_banned
 
 async def start_handler(message: types.Message):
     """Handle /start command"""
@@ -11,6 +12,8 @@ async def start_handler(message: types.Message):
         last_name=message.from_user.last_name or "",
         username=message.from_user.username or ""
     )
+    
+    # ✅ لا حاجة للتحقق من الحظر هنا لأن الميدلوير سيمنع الوصول أصلاً
     
     welcome_text = f"""
 🎮 <b>مرحباً بك في متجر شدات PUBG</b> 🎮
@@ -38,3 +41,14 @@ async def start_handler(message: types.Message):
             is_admin=user['is_admin']
         )
     )
+    
+async def check_not_banned(bot, message):
+    user_id = message.from_user.id
+    if is_user_banned(user_id):
+        await message.answer(
+            "🔨 <b>حسابك محظور من استخدام البوت!</b>\n\n"
+            "📞 للاستفسار: @Ahmad_Shehade",
+            parse_mode="HTML"
+        )
+        return False
+    return True    

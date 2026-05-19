@@ -16,23 +16,9 @@ from keyboards.inline import (
 )
 from config import ADMIN_ID, CURRENCY_USD, CURRENCY_SYP
 from states.admin_states import AdminStates  
+from db.database import ban_user, unban_user, is_user_banned, get_banned_users
+from keyboards.inline import admin_user_actions_keyboard, ban_reason_keyboard
 
-class AdminStates(StatesGroup):
-    waiting_for_skin_name = State()
-    waiting_for_skin_price = State()
-    waiting_for_skin_stock = State()
-    waiting_for_skin_category = State()
-    waiting_for_skin_image = State()
-    waiting_for_skin_description = State()
-    waiting_for_edit_skin_id = State()
-    waiting_for_edit_skin_field = State()
-    waiting_for_edit_skin_value = State()
-    waiting_for_balance_user = State()
-    waiting_for_balance_amount = State()
-    waiting_for_broadcast = State()
-    waiting_for_search_user = State()
-    waiting_for_reject_reason = State()
-    waiting_for_exchange_rate = State()
 
 # =========================
 # MAIN ADMIN PANEL
@@ -145,7 +131,7 @@ async def admin_users_menu(call: types.CallbackQuery):
     await call.answer()
 
 async def admin_all_users(call: types.CallbackQuery):
-    """Show all users list"""
+    """Show all users list with action buttons"""
     if call.from_user.id != ADMIN_ID:
         await call.answer()
         return
@@ -154,17 +140,36 @@ async def admin_all_users(call: types.CallbackQuery):
     
     if not users:
         text = "📋 لا يوجد مستخدمين بعد."
+        await call.message.edit_text(text, parse_mode="HTML", reply_markup=back_button("admin_users"))
     else:
         text = "👥 <b>قائمة المستخدمين الأخيرين:</b>\n\n"
+        keyboard = []
+        
         for user in users:
             admin_tag = " 👑" if user['is_admin'] else ""
-            text += f"👤 {user['first_name']}{admin_tag}\n"
+            is_banned = user.get('is_banned', False)
+            banned_tag = " 🔨" if is_banned else ""
+            
+            text += f"👤 {user['first_name']}{admin_tag}{banned_tag}\n"
             text += f"🆔 <code>{user['telegram_id']}</code>\n"
             text += f"💰 {user['balance_usd']}{CURRENCY_USD}\n"
             text += f"📦 {user['orders_count']} طلب\n"
             text += "━━━━━━━━━━━━━━━━━━━━\n"
-    
-    await call.message.edit_text(text, parse_mode="HTML", reply_markup=back_button("admin_users"))
+            
+            keyboard.append([
+                types.InlineKeyboardButton(
+                    text=f"⚙️ إدارة {user['first_name']}",
+                    callback_data=f"user_details:{user['telegram_id']}"
+                )
+            ])
+        
+        keyboard.append([types.InlineKeyboardButton(text="🔙 رجوع", callback_data="admin_users")])
+        
+        await call.message.edit_text(
+            text,
+            parse_mode="HTML",
+            reply_markup=types.InlineKeyboardMarkup(inline_keyboard=keyboard)
+        )
     await call.answer()
 
 async def admin_search_user_prompt(call: types.CallbackQuery, state: FSMContext):
@@ -199,6 +204,240 @@ async def admin_search_user_results(message: types.Message, state: FSMContext):
         await message.answer(text, parse_mode="HTML")
     
     await state.clear()
+
+
+# =========================
+# BAN MANAGEMENT
+# =========================
+
+async def show_user_details(call: types.CallbackQuery):
+    """Show detailed user info with ban/unban options"""
+    if call.from_user.id != ADMIN_ID:
+        await call.answer("❌ ليس لديك صلاحية", show_alert=True)
+        return
+    
+    telegram_id = int(call.data.split(":")[1])
+    user = get_user_by_telegram_id(telegram_id)
+    
+    if not user:
+        await call.message.edit_text("❌ لم يتم العثور على المستخدم.", parse_mode="HTML")
+        return
+    
+    is_banned = is_user_banned(telegram_id)
+    
+    text = f"""
+👤 <b>معلومات المستخدم</b>
+
+━━━━━━━━━━━━━━━━━━━━
+🆔 <b>ID:</b> <code>{user['telegram_id']}</code>
+👤 <b>الاسم:</b> {user['first_name']}
+📝 <b>المعرف:</b> @{user['username'] or 'لا يوجد'}
+💰 <b>الرصيد:</b> {user['balance_usd']}{CURRENCY_USD}
+📦 <b>الطلبات:</b> {user['orders_count']}
+👑 <b>أدمن:</b> {'✅' if user['is_admin'] else '❌'}
+🔒 <b>محظور:</b> {'✅' if is_banned else '❌'}
+━━━━━━━━━━━━━━━━━━━━
+"""
+    
+    # ✅ إضافة أزرار الحظر وفك الحظر
+    if is_banned:
+        keyboard = types.InlineKeyboardMarkup(inline_keyboard=[
+            [
+                types.InlineKeyboardButton(text="🔓 فك الحظر", callback_data=f"unban_user:{telegram_id}"),
+                types.InlineKeyboardButton(text="💰 شحن رصيد", callback_data=f"admin_add_balance")
+            ],
+            [
+                types.InlineKeyboardButton(text="🔙 رجوع", callback_data="admin_users")
+            ]
+        ])
+    else:
+        keyboard = types.InlineKeyboardMarkup(inline_keyboard=[
+            [
+                types.InlineKeyboardButton(text="🔨 حظر", callback_data=f"ban_user:{telegram_id}"),
+                types.InlineKeyboardButton(text="💰 شحن رصيد", callback_data=f"admin_add_balance")
+            ],
+            [
+                types.InlineKeyboardButton(text="🔙 رجوع", callback_data="admin_users")
+            ]
+        ])
+    
+    await call.message.edit_text(text, parse_mode="HTML", reply_markup=keyboard)
+    await call.answer()
+    
+
+async def ban_user_prompt(call: types.CallbackQuery, state: FSMContext):
+    """Show ban reason selection"""
+    if call.from_user.id != ADMIN_ID:
+        await call.answer("❌ ليس لديك صلاحية", show_alert=True)
+        return
+    
+    telegram_id = int(call.data.split(":")[1])
+    await state.update_data(ban_telegram_id=telegram_id)
+    
+    await call.message.edit_text(
+        f"🔨 <b>حظر المستخدم</b>\n\nاختر سبب الحظر:",
+        parse_mode="HTML",
+        reply_markup=ban_reason_keyboard(telegram_id)
+    )
+    await call.answer()
+
+async def ban_user_with_reason(call: types.CallbackQuery, state: FSMContext):
+    """Ban user with selected reason"""
+    if call.from_user.id != ADMIN_ID:
+        await call.answer("❌ ليس لديك صلاحية", show_alert=True)
+        return
+    
+    parts = call.data.split(":")
+    telegram_id = int(parts[1])
+    reason = parts[2] if len(parts) > 2 else "لم يتم تحديد سبب"
+    
+    user = get_user_by_telegram_id(telegram_id)
+    if not user:
+        await call.message.edit_text("❌ لم يتم العثور على المستخدم.", parse_mode="HTML")
+        return
+    
+    if ban_user(telegram_id, reason):
+        await call.message.edit_text(
+            f"✅ <b>تم حظر المستخدم بنجاح!</b>\n\n"
+            f"👤 <b>المستخدم:</b> {user['first_name']}\n"
+            f"🆔 <b>ID:</b> <code>{telegram_id}</code>\n"
+            f"📝 <b>السبب:</b> {reason}",
+            parse_mode="HTML"
+        )
+        
+        # ✅ إرسال إشعار للمستخدم المحظور مع إنهاء أي جلسة نشطة
+        try:
+            await call.bot.send_message(
+                telegram_id,
+                f"🔨 <b>تم حظر حسابك في البوت!</b>\n\n"
+                f"📝 <b>السبب:</b> {reason}\n\n"
+                f"📞 للاستفسار: @Ahmad_Shehade\n\n"
+                f"⚠️ لن تتمكن من استخدام البوت بعد الآن.",
+                parse_mode="HTML"
+            )
+        except Exception:
+            pass
+    else:
+        await call.message.edit_text("❌ فشل في حظر المستخدم.", parse_mode="HTML")
+    
+    await call.answer()
+    await state.clear()
+
+async def unban_user_action(call: types.CallbackQuery):
+    """Unban user"""
+    if call.from_user.id != ADMIN_ID:
+        await call.answer("❌ ليس لديك صلاحية", show_alert=True)
+        return
+    
+    telegram_id = int(call.data.split(":")[1])
+    user = get_user_by_telegram_id(telegram_id)
+    
+    if not user:
+        await call.message.edit_text("❌ لم يتم العثور على المستخدم.", parse_mode="HTML")
+        return
+    
+    if unban_user(telegram_id):
+        await call.message.edit_text(
+            f"✅ <b>تم فك الحظر عن المستخدم!</b>\n\n"
+            f"👤 <b>المستخدم:</b> {user['first_name']}\n"
+            f"🆔 <b>ID:</b> <code>{telegram_id}</code>",
+            parse_mode="HTML"
+        )
+        
+        # ✅ إرسال إشعار للمستخدم بأن الحظر تم فكه
+        try:
+            await call.bot.send_message(
+                telegram_id,
+                f"🔓 <b>تم فك الحظر عن حسابك في البوت!</b>\n\n"
+                f"🎮 مرحباً بك مجدداً، يمكنك استخدام البوت كالمعتاد.\n"
+                f"📞 للاستفسار: @Ahmad_Shehade",
+                parse_mode="HTML"
+            )
+        except Exception:
+            pass
+    else:
+        await call.message.edit_text("❌ فشل في فك الحظر.", parse_mode="HTML")
+    
+    await call.answer()
+    
+async def show_banned_users(call: types.CallbackQuery):
+    """Show list of banned users"""
+    if call.from_user.id != ADMIN_ID:
+        await call.answer("❌ ليس لديك صلاحية", show_alert=True)
+        return
+    
+    banned_users = get_banned_users(limit=30)
+    
+    if not banned_users:
+        text = "📋 لا يوجد مستخدمين محظورين حالياً."
+    else:
+        text = "🔨 <b>قائمة المستخدمين المحظورين</b> 🔨\n\n"
+        for user in banned_users:
+            text += f"👤 {user['first_name']} (@{user['username'] or 'لا يوجد'})\n"
+            text += f"🆔 <code>{user['telegram_id']}</code>\n"
+            text += f"📝 <b>السبب:</b> {user['reason'] or 'غير محدد'}\n"
+            text += "━━━━━━━━━━━━━━━━━━━━\n"
+    
+    await call.message.edit_text(text, parse_mode="HTML", reply_markup=back_button("admin_users"))
+    await call.answer()
+
+async def ban_custom_reason_prompt(call: types.CallbackQuery, state: FSMContext):
+    """Prompt for custom ban reason"""
+    if call.from_user.id != ADMIN_ID:
+        await call.answer("❌ ليس لديك صلاحية", show_alert=True)
+        return
+    
+    telegram_id = int(call.data.split(":")[1])
+    await state.update_data(ban_telegram_id=telegram_id)
+    
+    await call.message.edit_text(
+        f"✏️ <b>حظر مستخدم - سبب مخصص</b>\n\n"
+        f"الرجاء إرسال سبب الحظر:",
+        parse_mode="HTML"
+    )
+    await state.set_state(AdminStates.waiting_for_ban_reason)
+    await call.answer()
+
+async def process_ban_reason(message: types.Message, state: FSMContext):
+    """Process custom ban reason and ban user"""
+    reason = message.text.strip()
+    data = await state.get_data()
+    telegram_id = data.get('ban_telegram_id')
+    
+    if not reason:
+        await message.answer("❌ الرجاء إدخال سبب الحظر:")
+        return
+    
+    user = get_user_by_telegram_id(telegram_id)
+    if not user:
+        await message.answer("❌ لم يتم العثور على المستخدم.")
+        await state.clear()
+        return
+    
+    if ban_user(telegram_id, reason):
+        await message.answer(
+            f"✅ <b>تم حظر المستخدم بنجاح!</b>\n\n"
+            f"👤 <b>المستخدم:</b> {user['first_name']}\n"
+            f"🆔 <b>ID:</b> <code>{telegram_id}</code>\n"
+            f"📝 <b>السبب:</b> {reason}",
+            parse_mode="HTML"
+        )
+        
+        # إرسال إشعار للمستخدم المحظور
+        try:
+            await message.bot.send_message(
+                telegram_id,
+                f"🔨 <b>تم حظر حسابك في البوت!</b>\n\n"
+                f"📝 <b>السبب:</b> {reason}\n\n"
+                f"📞 للاستفسار: @Ahmad_Shehade",
+                parse_mode="HTML"
+            )
+        except Exception:
+            pass
+    else:
+        await message.answer("❌ فشل في حظر المستخدم.", parse_mode="HTML")
+    
+    await state.clear()    
 
 # =========================
 # ORDERS MANAGEMENT

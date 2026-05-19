@@ -172,6 +172,9 @@ def admin_users_keyboard():
             types.InlineKeyboardButton(text="🔍 بحث", callback_data="admin_search_user")
         ],
         [
+            types.InlineKeyboardButton(text="🔨 المستخدمين المحظورين", callback_data="show_banned_users")
+        ],
+        [
             types.InlineKeyboardButton(text="🔙 رجوع", callback_data="admin_panel")
         ]
     ])
@@ -221,3 +224,42 @@ def reject_reason_keyboard(deposit_number: str):
             types.InlineKeyboardButton(text="🔙 رجوع", callback_data=f"back_to_deposit:{deposit_number}")
         ]
     ])
+    
+def admin_user_actions_keyboard(telegram_id: int, is_banned: bool = False):
+    """Keyboard for user actions (ban/unban)"""
+    if is_banned:
+        return types.InlineKeyboardMarkup(inline_keyboard=[
+            [
+                types.InlineKeyboardButton(text="🔓 فك الحظر", callback_data=f"unban_user:{telegram_id}"),
+                types.InlineKeyboardButton(text="🔙 رجوع", callback_data="admin_users")
+            ]
+        ])
+    else:
+        return types.InlineKeyboardMarkup(inline_keyboard=[
+            [
+                types.InlineKeyboardButton(text="🔨 حظر", callback_data=f"ban_user:{telegram_id}"),
+                types.InlineKeyboardButton(text="💰 شحن رصيد", callback_data=f"charge_user:{telegram_id}")
+            ],
+            [
+                types.InlineKeyboardButton(text="🔙 رجوع", callback_data="admin_users")
+            ]
+        ])
+
+def ban_reason_keyboard(telegram_id: int):
+    """Keyboard for ban reasons"""
+    return types.InlineKeyboardMarkup(inline_keyboard=[
+        [
+            types.InlineKeyboardButton(text="🚫 التخريب", callback_data=f"ban_reason:{telegram_id}:التخريب والإزعاج"),
+            types.InlineKeyboardButton(text="💰 الاحتيال", callback_data=f"ban_reason:{telegram_id}:محاولة احتيال")
+        ],
+        [
+            types.InlineKeyboardButton(text="📢 الإزعاج", callback_data=f"ban_reason:{telegram_id}:إزعاج المستخدمين"),
+            types.InlineKeyboardButton(text="🔞 مخالفة", callback_data=f"ban_reason:{telegram_id}:مخالفة القوانين")
+        ],
+        [
+            types.InlineKeyboardButton(text="✏️ سبب مخصص", callback_data=f"ban_custom:{telegram_id}")
+        ],
+        [
+            types.InlineKeyboardButton(text="🔙 رجوع", callback_data=f"user_details:{telegram_id}")
+        ]
+    ])    

@@ -6,7 +6,7 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.fsm.context import FSMContext
 from aiogram.types import BotCommand, BotCommandScopeDefault
-
+from middlewares.ban_middleware import BanMiddleware
 from config import TOKEN, ADMIN_ID, CURRENCY_USD, CURRENCY_SYP
 from db.database import (
     get_or_create_user, get_statistics, get_exchange_rate, 
@@ -24,17 +24,22 @@ from handlers.admin import (
     admin_exchange_rate_menu, admin_pending_deposits, admin_process_exchange_rate, 
     admin_all_users, admin_users_menu, admin_orders_menu, admin_pending_orders, 
     admin_completed_orders, admin_confirm_payment, admin_reject_order_prompt, 
-    admin_search_user_prompt, open_admin_panel, admin_stats, back_to_main
+    admin_search_user_prompt, open_admin_panel, admin_stats, back_to_main,
+    show_user_details, ban_user_prompt, ban_user_with_reason, unban_user_action,
+    show_banned_users, ban_custom_reason_prompt, process_ban_reason
 )
 from handlers.shop import ShopStates, shop_handler, show_category_skins, select_skin, process_player_id, confirm_purchase, cancel_purchase
 from handlers.payment import DepositStates, deposit_handler, process_deposit_amount, select_deposit_payment, confirm_deposit, cancel_deposit, deposit_menu, process_proof_photo
 from handlers.user import balance_handler, orders_handler, transactions_handler, support_handler
 from keyboards.inline import main_keyboard, deposit_action_keyboard, reject_reason_keyboard
+from middlewares import BanMiddleware
 
 # Initialize bot and dispatcher
 bot = Bot(token=TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 storage = MemoryStorage()
 dp = Dispatcher(storage=storage)
+dp.message.middleware(BanMiddleware())
+dp.callback_query.middleware(BanMiddleware())
 
 # =========================
 # SET PERSISTENT MENU (الأزرار الثابتة)
@@ -267,6 +272,20 @@ async def callbacks(call: types.CallbackQuery, state: FSMContext):
     elif data == "admin_pending_deposits":
         await admin_pending_deposits(call)
     
+    # ========== BAN MANAGEMENT ==========
+    elif data.startswith("user_details:"):
+        await show_user_details(call)
+    elif data.startswith("ban_user:"):
+        await ban_user_prompt(call, state)
+    elif data.startswith("unban_user:"):
+        await unban_user_action(call)
+    elif data.startswith("ban_reason:"):
+        await ban_user_with_reason(call, state)
+    elif data.startswith("ban_custom:"):
+        await ban_custom_reason_prompt(call, state)
+    elif data == "show_banned_users":
+        await show_banned_users(call)
+    
     # ========== NAVIGATION ==========
     elif data == "back_to_main":
         await back_to_main(call)
@@ -417,6 +436,10 @@ async def handle_messages(message: types.Message, state: FSMContext):
     # Handle admin states - سعر الصرف
     elif current_state == AdminStates.waiting_for_exchange_rate.state:
         await admin_process_exchange_rate(message, state)
+    
+    # Handle admin states - سبب الحظر المخصص
+    elif current_state == AdminStates.waiting_for_ban_reason.state:
+        await process_ban_reason(message, state)
     
     else:
         print(f"⚠️ لا توجد معالجة للحالة: {current_state}")

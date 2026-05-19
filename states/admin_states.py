@@ -43,3 +43,6 @@ class AdminStates(StatesGroup):
     # Settings
     waiting_for_settings_key = State()
     waiting_for_settings_value = State()
+    
+    # Ban management
+    waiting_for_ban_reason = State()
